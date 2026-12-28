@@ -15,7 +15,7 @@ export class robot_mate {
    * @param {number[]} origin - The origin of the mate.
    * @param {number[]} axis - The relative axis the mate applies in.
    * @param {any} parent - The owner of the mate.
-   * @param {any} child - The child object(s) constrained to the mate owner by the mate.
+   * @param {robot_obj} child - The child object(s) constrained to the mate owner by the mate.
    * @param {any} limit - The limitation of the mate.
    */
     constructor(name, type, origin, axis, parent, child, limit = null) {

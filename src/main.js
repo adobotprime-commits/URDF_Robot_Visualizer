@@ -3,80 +3,80 @@ import { loadOverlay } from './overlay.js';
 import * as THREE from 'three';
 import { GLTFLoader } from 'three/addons/loaders/GLTFLoader.js';
 import { OrbitControls } from 'three/addons/controls/OrbitControls.js';
-//import heroImg from './assets/hero.png'
-//import javascriptLogo from './assets/javascript.svg'
-//import viteLogo from './assets/vite.svg'
-//import { setupCounter } from './counter.js'
 import { extractURDFBlocks, getNestedAttribute } from './URDFparser.js';
 import { getFileText } from './file_management.js';
-import { condenseRobotTree, updateMeshPaths, updateMeshOrigins, xmlToRobotTree } from './robot_conversion.js';
+import { condenseRobotTree, updateMeshPaths, updateMeshOrigins, xmlToRobotTree, combineRobotMeshes } from './robot_conversion.js';
+import { loadURDFZip, setupZipUploadHandler } from './urdf_unzip.js';
+import { StorageTexture3DNode } from 'three/src/nodes/Nodes.js';
 
 const scene = new THREE.Scene();
 const camera = new THREE.PerspectiveCamera(75, window.innerWidth / window.innerHeight, 0.01, 1000);
-
 const renderer = new THREE.WebGLRenderer();
 
-//const geometry = new THREE.BoxGeometry(1, 1, 1);
-//const material = new THREE.MeshBasicMaterial({ color: 0x00ff00 });
-//const cube = new THREE.Mesh(geometry, material);
-const fullRobotMeshGroup = new THREE.Group();
-
 const controls = new OrbitControls(camera, renderer.domElement);
-
-const loader = new GLTFLoader();
+const keys = new Set();
 
 const dirLight = new THREE.DirectionalLight(0xffffff, 2);
 const ambientLight = new THREE.AmbientLight(0xffffff);
 
-var statusText = null;
-var actionBtn = null;
-//var model1 = null;
+var statusText, mesh_list, mesh_map, robot_root = null;
+const fullRobotMeshGroup = new THREE.Group;
+var lastTime = performance.now();
+var keysToMates = new Map();
 
-async function init() {
-    renderer.setSize(window.innerWidth, window.innerHeight);
-    document.body.appendChild(renderer.domElement);
+async function build_robot(urdfXml, manager, fileName) {
+    clearGroup(fullRobotMeshGroup);
+    console.log(urdfXml);
+    mesh_list = null;
+    mesh_map = new Map();
+    robot_root = null;
+    const loader = new GLTFLoader(manager);
+    //console.log(typeof urdfXml, urdfXml);
+    //const text = await getFileText(urdfXml);
+    //console.log(text);
+    const { links, joints } = extractURDFBlocks(urdfXml);
 
-    dirLight.position.set(0, 0, 2);
-    scene.add(dirLight);
-    scene.add(ambientLight);
-    scene.background = new THREE.Color(0x5F5F5F);
-    /*loader.load('./robot/meshes/Cut_Cylinder.gltf', function (gltf) {
-        model1 = gltf.scene;
-
-        scene.add(model1);
-    }, undefined, function (error) {
-        console.error(error);
-    });
-
-    //scene.add(cube);*/
-
-    camera.position.set(0, .25, .25);
-    controls.update();
-
-    //Load URDF file text + process to a list of "links" and "joints"
-    await loadOverlay('./overlay.html');
-    const text = await getFileText("./robot/urdf/sds_mk4i_swerve_module_10_32_neos.urdf");
-    const { links, joints } = extractURDFBlocks(text);
-
-    //Process list of "links" and "joints" into a tree of "objects" and "mates" tied together at the robot_root
-    //     (Objects store a list of mates which hold the children they constrain. There are currently no checks for infinite loops (their children being the parents of mates that have their parents as children))
-    var robot_root = xmlToRobotTree(links, joints);
-    updateMeshPaths(robot_root, /^package:\/\/[^/]+\//, "./robot/"); //Update mesh paths to be from the "./robot/meshes" folder instead of a non-existent package
+    robot_root = xmlToRobotTree(links, joints);
+    updateMeshPaths(robot_root, /^package:\/\//, `./`); //Update mesh paths to be from the "./robot/meshes" folder instead of a non-existent package
+    console.log(robot_root);
     updateMeshOrigins(robot_root, []);
+    console.log(loader);
     condenseRobotTree(robot_root);
     updateMeshOrigins(robot_root, []);
-    console.log(robot_root.toString(false, true));
+    robot_root.buildMateMap()
+    mesh_list = robot_root.get_meshes();
+    await combineRobotMeshes(robot_root, loader);
+    updateMeshOrigins(robot_root, []);
+    mesh_list = robot_root.get_meshes();
+    console.log(mesh_list);
+    //console.log(manager);
 
-    var mesh_list = robot_root.get_meshes();
     for (const mesh_instance of mesh_list) {
+        if (mesh_instance.mesh_path instanceof THREE.BufferGeometry) {
+            console.log("buffer");
+            const wrapper = new THREE.Group();
+            wrapper.add(new THREE.Mesh(mesh_instance.mesh_path, new THREE.MeshStandardMaterial({
+                color: 0x3B82f6,
+                roughness: 0.4,
+                metalness: 0.1
+            })));
+
+            wrapper.position.set(...mesh_instance.live_origin.slice(0, 3));
+            wrapper.rotation.set(...mesh_instance.live_origin.slice(3, 6), 'ZYX');
+            wrapper.scale.set(...mesh_instance.scale);
+
+            mesh_map.set(mesh_instance, wrapper);
+            fullRobotMeshGroup.add(wrapper);
+            continue;
+        }
+        console.log(mesh_instance);
         loader.load(mesh_instance.mesh_path, function (gltf) {
           const wrapper = new THREE.Group();
           wrapper.add(gltf.scene);
 
           wrapper.position.set(...mesh_instance.live_origin.slice(0, 3));
-          wrapper.rotation.order = 'ZYX';
-          wrapper.rotation.set(...mesh_instance.live_origin.slice(3, 6));
-
+          wrapper.rotation.set(...mesh_instance.live_origin.slice(3, 6), 'ZYX');
+            mesh_map.set(mesh_instance, wrapper);
           wrapper.scale.set(...mesh_instance.scale);
           fullRobotMeshGroup.add(wrapper);
       }, undefined, function (error) {
@@ -84,27 +84,89 @@ async function init() {
       });
     }
     scene.add(fullRobotMeshGroup);
+    statusText.textContent = `Loaded: ${fileName}`;
+    renderer.setAnimationLoop(loop);
+
+}
+
+async function handle_motion_inputs(keysToMates, dt) {
+    for (const key of keysToMates) {
+      if (keys.has(key)) {
+          robot_root.move([[keysToMates.get(key)[0], keysToMates.get(key)[1] * dt],]);
+          //console.log(robot_root.toString(false));
+      }
+    }
+    updateMeshPosition(mesh_map);
+    updateMeshOrigins(robot_root, []);
+}
+
+async function init() {
+    window.addEventListener("keydown", (e) => keys.add(e.code));
+    window.addEventListener("keyup", (e) => keys.delete(e.code));
+    window.addEventListener("blur", () => keys.clear());
+    renderer.setSize(window.innerWidth, window.innerHeight);
+    document.body.appendChild(renderer.domElement);
+    dirLight.position.set(0, 0, 2);
+    scene.add(dirLight);
+    scene.add(ambientLight);
+    scene.background = new THREE.Color(0x5F5F5F);
+    camera.position.set(0, .25, .25);
+    controls.update();
+    await loadOverlay('./overlay.html');
 
     statusText = document.getElementById('status-text');
-    actionBtn = document.getElementById('action-btn');
-    statusText.textContent = robot_root.name;
-    actionBtn.addEventListener('click', () => {
-        camera.position.set(0, 5, 5);
-        camera.lookAt(0, 0, 0);
-    });
+    const zipInput = document.getElementById('urdf-zip-input');
+    console.log("Page Initialized");
+    setupZipUploadHandler(zipInput, build_robot);
 }
 
 function loop(time) {
-    /*if (model1) {
-        model1.rotation.x = time / 2000;
-        model1.rotation.y = time / 1000;
-    }*/
+    var currentTime = performance.now();
+    const dt = Math.min((currentTime - lastTime) / 1000, 0.1);
+    lastTime = currentTime;
+    handle_motion_inputs(keysToMates, dt);
     controls.update();
     renderer.render(scene, camera);
+    //console.log(renderer.info.render);
 }
 
-init();
-renderer.setAnimationLoop(loop);
+function updateMeshPosition(mesh_map) {
+
+    for (const key of mesh_map) {
+        if (mesh_map.get(key) != null) {
+            mesh_map.get(key).postion.set(...key.live_origin.slice(0, 3));
+            mesh_map.get(key).rotation.set(...key.live_origin.slice(3, 6), 'ZYX');
+            mesh_map.get(key).scale.set(...mesh_instance.scale);
+        }
+    }
+}
+
+function clearGroup(group) {
+    group.traverse((child) => {
+        if (child.isMesh) {
+            if (child.geometry) {
+                child.geometry.dispose();
+            }
+            if (child.material) {
+                const materials = Array.isArray(child.material) ? child.material : [child.material];
+                materials.forEach((material) => {
+                    for (const key in material) {
+                        if (material[key] && material[key].isTexture) {
+                            material[key].dispose();
+                        }
+                    }
+                    material.dispose();
+                });
+            }
+        }
+    });
+    group.clear();
+}
+
+
+
+await init();
+
 
 /*
 document.querySelector('#app').innerHTML = `

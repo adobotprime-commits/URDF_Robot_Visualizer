@@ -1,7 +1,7 @@
-export function extractURDFBlocks(text) {
+export function extractURDFBlocks(urdfXml) {
     const parser = new DOMParser();
-    const xmlDoc = parser.parseFromString(text, "application/xml");
-
+    const xmlDoc = parser.parseFromString(urdfXml, "application/xml");
+    //console.log(xmlDoc.urdfXml);
     const parserError = xmlDoc.querySelector("parsererror");
     if (parserError) {
         throw new Error("Invalid URDF XML: " + parserError.textContent);

@@ -92,22 +92,27 @@ export class robot_obj {
         this.meshes = meshes;
         this.mates = mates;
         this.position = origin;
+        this.mate_map = new Map();
+        this.mergedMesh = null;
     }
 
     toString(print_meshes = true, print_mates = true) {
         var return_string = `${this.name} (${this.mass})\n`
         if (this.origin != null) {
-            return_string += `Origin xyz: ${this.origin.slice(0,3)} rpy: ${this.origin.slice(3,6)}\nMeshes:\n`;
+            return_string += `Origin xyz: ${this.origin.slice(0,3)} rpy: ${this.origin.slice(3,6)}\n`;
         }
         else {
-            return_string += `Origin: ${this.origin}\nMeshes:\n`;
+            return_string += `Origin: ${this.origin}\n`;
         }
         if (print_meshes) {
+            return_string += `Merged Mesh: \n${this.mergedMesh}\n`;
+            return_string += "Meshes:\n";
             for (const mesh of this.meshes) {
-                return_string += mesh.toString() + "\nMates:\n";
+                return_string += mesh.toString() + "\n";
             }
         }
         if (print_mates) {
+            return_string += "Mates:\n";
             for (const mate of this.mates) {
                 return_string += mate.toString(print_meshes, print_mates);
             }
@@ -120,7 +125,9 @@ export class robot_obj {
         for (const mate of this.mates) {
             mesh_list = [...mesh_list, ...mate.child_obj.get_meshes()];
         }
-        return [...this.meshes, ...mesh_list];
+        if (this.mergedMesh != null) {
+            return [this.mergedMesh, ...mesh_list];
+        } else return [...this.meshes, ...mesh_list];
     }
 
     get_position(relative = null) {
@@ -135,5 +142,21 @@ export class robot_obj {
 
     get_mates() {
         return this.mates;
+    }
+
+    buildMateMap(mate_map = this.mate_map) {
+
+        for (const mate of this.mates) {
+            mate_map.set(mate.name, mate);
+            mate.child_obj.buildMateMap(mate_map);
+        }
+        //console.log(this.mate_map);
+    }
+
+    move(move_matrix) {
+        for (const move_mate of move_matrix) {
+            const mate = this.mate_map.get(move_mate[0])
+            mate.origin[4] += move_mate[1];
+        }
     }
 }
